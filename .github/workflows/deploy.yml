@@ -7,12 +7,13 @@ on:
   push:
     branches: [main]
   schedule:
-    # GitHub often starts scheduled runs hours late, so the morning is covered by hourly tries (UTC times):
-    # 10:17 … 16:17 UTC = 6:17 AM … 12:17 PM EDT (summer) or 5:17 AM … 11:17 AM EST (winter).
-    # The gate job runs the build at the first try after 6 AM New York time that finds new TCGCSV prices,
-    # and skips the rest. If TCGCSV has nothing new, the first try from 11 AM runs anyway, so you still
-    # get the daily "prices didn't change" notice.
-    - cron: "17 10-16 * * *"
+    # GitHub starts scheduled runs hours late and drops many of them (in Nov–Dec 2026 only about one
+    # of the 7 morning tries a day ran, once ~16 hours late, and Dec 1–2 were missed). So there's a try
+    # every hour, all day; the gate job lets one build through per day and skips the rest in seconds:
+    #  - from 6 AM New York time, the first try that finds new TCGCSV prices builds;
+    #  - from 11 AM it builds even with nothing new, so the daily notice goes out;
+    #  - at ANY hour, if the live prices are over 26 hours old (a missed day), it builds right away.
+    - cron: "17 * * * *"
   workflow_dispatch:
 
 permissions:
@@ -45,23 +46,28 @@ jobs:
               with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "CardDesk-gate/1.0"}), timeout=30) as r:
                   return r.read().decode()
           run, why = True, ""
-          if now.hour < 6:
-              run, why = False, "before 6 AM in New York"
-          else:
-              try:
-                  src = get("https://tcgcsv.com/last-updated.txt").strip()
-                  live = json.loads(get(os.environ["SITE"] + f"catalog/manifest.json?t={int(now.timestamp())}"))
-                  ran_today = dt.datetime.fromtimestamp((live.get("updateAt") or live["builtAt"]) / 1000, ny).date() == now.date()
-                  if live.get("tcgcsvUpdated") != src:
-                      why = f"new TCGCSV prices ({src})"
-                  elif ran_today:
-                      run, why = False, "already updated today with the latest TCGCSV prices"
-                  elif now.hour >= 11:
-                      why = "no new TCGCSV prices yet; running anyway so today's notice goes out"
-                  else:
-                      run, why = False, f"TCGCSV hasn't updated since {src}; will try again next hour"
-              except Exception as e:
-                  why = f"couldn't check ({e}); running to be safe"
+          try:
+              src = get("https://tcgcsv.com/last-updated.txt").strip()
+              live = json.loads(get(os.environ["SITE"] + f"catalog/manifest.json?t={int(now.timestamp())}"))
+              last = dt.datetime.fromtimestamp((live.get("updateAt") or live["builtAt"]) / 1000, ny)
+              ran_today = last.date() == now.date()
+              age_h = (now - last).total_seconds() / 3600
+              if age_h > 26:
+                  why = f"live prices are {age_h:.0f} hours old (a run was missed); updating now"
+              elif now.hour < 6:
+                  run, why = False, "before 6 AM in New York"
+              elif live.get("tcgcsvUpdated") != src:
+                  why = f"new TCGCSV prices ({src})"
+              elif ran_today:
+                  run, why = False, "already updated today with the latest TCGCSV prices"
+              elif now.hour >= 11:
+                  why = "no new TCGCSV prices yet; running anyway so today's notice goes out"
+              else:
+                  run, why = False, f"TCGCSV hasn't updated since {src}; will try again next hour"
+          except Exception as e:
+              # can't check: build only in the morning window, so a broken check can't build every hour
+              run = 6 <= now.hour <= 16
+              why = f"couldn't check ({e}); {'running to be safe' if run else 'will try again later'}"
           print(f"{now:%a %H:%M} New York: run={run} ({why})")
           with open(os.environ["GITHUB_OUTPUT"], "a") as out:
               out.write(f"run={'true' if run else 'false'}\n")
