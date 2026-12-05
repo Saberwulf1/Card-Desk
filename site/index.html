@@ -1361,7 +1361,8 @@ const isHandAdded = c => { if(!c.purchaseId) return true; const p = S.purchases.
 // Saturday check: every Saturday, cards in stock whose price hasn't been updated for over a week are flagged.
 // A flag stays until the card is saved in the card window (or its price updates).
 function lastSaturday(){ const d = new Date(); d.setHours(0,0,0,0); d.setDate(d.getDate() - ((d.getDay()+1) % 7)); return d.getTime(); }
-const touchedAt = c => Math.max(c.marketAt||0, c.reviewedAt||0, c.cpAt||0, c.addedAt||0);
+const priceAt = c => (c.productId && !c.lock && !c.custom && !isGraded(c) && !cpFresh(c) && CAT.manifest) ? Math.max(c.marketAt||0, CAT.manifest.builtAt||0) : (c.marketAt||0);
+const touchedAt = c => Math.max(priceAt(c), c.reviewedAt||0, c.cpAt||0, c.addedAt||0);
 const needsUpdate = c => (c.qty||0) > 0 && touchedAt(c) < lastSaturday() - 7*86400000;
 function renderInventory(){
   const inStock = S.cards.filter(c => (c.qty||0) > 0);
@@ -1397,7 +1398,7 @@ function renderInventory(){
   if(!list.length){ $("#inv-table").innerHTML = head + (S.cards.length ? empty("search","No cards match","Try part of the name, the set, or show sold cards.",11) : empty("fan","Your inventory is empty","Add a card here, or complete a purchase on the Buy tab and it lands here.",11)); return; }
   $("#inv-table").innerHTML = head + "<tbody>" + list.map(c => {
     const fl = floorOf(c.cost), sug = suggestedOf(c), prof = (c.market||0) - c.cost, pctP = c.cost>0 ? Math.round(prof/c.cost*100) : 0;
-    const stale = !c.custom && !isGraded(c) && (!c.marketAt || (Date.now()-c.marketAt) > 14*86400000);
+    const stale = !c.custom && !isGraded(c) && (!priceAt(c) || (Date.now()-priceAt(c)) > 14*86400000);
     const nu = needsUpdate(c);
     return `<tr class="tap ${nu?"needs":""}" data-id="${c.id}" style="${!(c.qty>0)?"opacity:.55":""}" ${nu?`title="Needs updating: price unchanged for over a week. Open the card and save to clear."`:""}>
       <td class="thc">${thumb(c.productId)}</td>
@@ -1408,7 +1409,7 @@ function renderInventory(){
       <td class="n">${money(c.market)}${priceSrc(c)==="jt"?` <span class="chip acc" title="Condition price from JustTCG">JustTCG</span>`:priceSrc(c)==="own"?` <span class="chip" title="You set this price">yours</span>`:""}</td>
       <td class="n"><b>${money(sug)}</b><div class="small muted" title="Lowest price that still makes your ${minP()}% minimum profit">min ${money(fl)}</div></td>
       <td class="n ${prof>=c.cost*minP()/100?"good":"bad"}">${prof>=0?"+":""}${money(prof)} <span class="small">(${pctP}%)</span></td>
-      <td class="n ${stale?"":"muted"}">${c.custom||isGraded(c)?"—":stale?`<span class="chip warn">${ago(c.marketAt)}</span>`:ago(c.marketAt)}${cpFresh(c)?`<div class="small muted">${esc(c.cpCond)} checked ${ago(c.cpAt)}</div>`:""}</td>
+      <td class="n ${stale?"":"muted"}">${c.custom||isGraded(c)?"—":stale?`<span class="chip warn">${ago(priceAt(c))}</span>`:ago(priceAt(c))}${cpFresh(c)?`<div class="small muted">${esc(c.cpCond)} checked ${ago(c.cpAt)}</div>`:""}</td>
       <td class="n muted small">${c.addedAt?dayStr(c.addedAt):""}</td>
       <td>${c.productId?`<a href="${productUrl(c.productId)}" target="_blank" rel="noopener" data-stop title="Open on TCGplayer">↗</a>`:""}</td></tr>`;
   }).join("") + "</tbody>";
@@ -2368,8 +2369,9 @@ async function refreshInventoryPrices(){
       refreshed.add(c.id+":"+built);
       const pr = (buckets[c.productId % nb] || {})[c.productId]; if(!pr) continue;
       const nm = pr[c.sub] ?? Object.values(pr)[0]; if(nm == null) continue;
+      // only save cards whose numbers changed: re-saving every card on every price update used up the free plan's daily write limit
       if(cpFresh(c)){ if(r2(nm) !== r2(c.nm)) ups.push([c.id, { nm:r2(nm) }]); }   // JustTCG price stays as checked; only the NM reference updates
-      else ups.push([c.id, { nm:r2(nm), market:cardPrice(c, nm), marketAt:built }]);
+      else { const mk = cardPrice(c, nm); if(r2(nm) !== r2(c.nm) || r2(mk) !== r2(c.market)) ups.push([c.id, { nm:r2(nm), market:mk, marketAt:built }]); }
     }
     const moved = ups.filter(([id,d]) => { const c = S.cards.find(x => x.id===id); return c && d.market != null && r2(d.market) !== r2(c.market); }).length;
     for(let i=0;i<ups.length;i+=400){
