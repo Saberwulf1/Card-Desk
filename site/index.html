@@ -2612,12 +2612,27 @@ function connect(user){
   db = makeDb();
   let timer = setTimeout(() => { if(navigator.onLine) banner("Still loading your data… If this doesn't clear, check your connection and reload."); }, 10000);
   const pending = new Set(COLS);
+  const unsynced = {}; let unsyncedSince = 0;
+  const showUnsynced = () => {
+    const n = Object.values(unsynced).reduce((a,b)=>a+b,0), el = $("#sync-pill");
+    if(!n){ unsyncedSince = 0; if(el) el.remove(); return; }
+    if(!unsyncedSince) unsyncedSince = Date.now();
+    const pill = el || Object.assign(document.createElement("span"), { id:"sync-pill", className:"pill" });
+    pill.style.cssText = "background:#F5C25A;color:#1A1405;font-weight:700;border-color:transparent";
+    pill.textContent = `${n} change${n===1?"":"s"} saved on this device, waiting to upload`;
+    pill.title = "Kept on this device and uploads by itself when the connection or server allows. Keep using this same device and browser, and don't sign out or clear site data until this goes away.";
+    if(!el){ const pp = $("#price-pill"); pp && pp.parentNode ? pp.parentNode.insertBefore(pill, pp) : document.body.prepend(pill); }
+  };
+  setInterval(showUnsynced, 5000);
   const onErr = e => { console.error(e); clearTimeout(timer); if(e && e.code==="permission-denied") showGate(`You're signed in as <b>${esc(user.email||"")}</b>, which doesn't have access to this Card Desk.`, false, true); else banner("Lost connection to your saved data. Reload the page to reconnect."); };
   for(const name of COLS){
     db.collection(name).onSnapshot(snap => {
       S[name] = snap.docs.map(d => ({ id:d.id, ...d.data() }));
       S.loaded[name] = true;
       if(pending.delete(name) && !pending.size){ clearTimeout(timer); banner(""); }
+      // changes kept on this device that the server hasn't accepted yet (no signal, or the daily save limit)
+      unsynced[name] = snap.docs.filter(d => d.metadata && d.metadata.hasPendingWrites).length;
+      showUnsynced();
       scheduleRender();
       if(name==="cards") repairAutoFollow().then(refreshInventoryPrices);
     }, onErr);
